@@ -1,351 +1,204 @@
-![Drainage Plan](output/BANNER.png)
+![Roskilde Festival 2026: climate-robust infrastructure](output/BANNER.png)
 
-A Python-based geospatial analysis system for designing climate-adapted festival infrastructure to handle extreme rainfall events, reduce environmental damage, and improve site safety.
+When it rains hard at Roskilde Festival, campsites turn to mud and low ground fills with water. This is a
+geospatial pipeline in Python that reads Denmark's national terrain model and soil map, simulates five storms
+from drizzle to cloudburst, and scores flood and mud risk for each of the festival's 40 zones. From the same
+terrain it proposes where ditches and retention ponds should go, and how far a given budget reaches. Built for
+the Roskilde Festival Climate Challenge 2026, on open Danish data only, so it can be rerun next year or for
+another event.
 
-## Problem Statement
+**[Full write-up on raulmalik.com](https://raulmalik.com/roskilde)**
 
-Increasingly severe rainfall events pose serious operational challenges for large outdoor festivals:
+| | |
+|---|---|
+| **109 ha** | festival ground analysed, split into 40 zones on a 2 m grid |
+| **36%** | of the mapped area under at least 5 cm of water in a 30 mm/h cloudburst |
+| **34 / 40** | zones above the high-risk line, every one of them because of mud |
+| **750** | drainage features placed from the terrain: 610 ditches, 130 interception ditches, 10 ponds |
 
-- Standing water, mud, and localised flooding
-- Damage to ground surfaces and infrastructure
-- Excess load on drainage and sewage systems
-- Disruption to on-site operations and guest movement
+## What it found
 
-## Solution Overview
+- **Soil beats rain.** Most of the site sits on clayey till, which scores 0.08 on infiltration and 0.95 on mud
+  susceptibility. That explains more of the mud than any rainfall statistic.
+- **Flood and mud are different problems.** Flood risk follows the terrain and collects in a few low places. Mud
+  risk follows the soil and covers nearly everything.
+- **Mud is not a rare-event problem.** The soil counts as saturated after about 30 mm has soaked in, so a
+  moderate four-hour shower gives the same mud risk as a cloudburst. Drainage sized only for the worst storm
+  will not fix it.
+- **Flooding is far from linear.** Up to 15 mm/h very little floods. At 30 mm/h more than a third of the area
+  is under water, and the deepest depressions hold over two metres.
 
-The system provides an end-to-end analysis and optimisation pipeline covering five core areas:
+<p align="center"><img src="output/zone_risk_map.png" alt="Flood risk and mud risk for each of the 40 festival zones in the extreme scenario. Flood risk is patchy, mud risk is high almost everywhere"></p>
 
-**Terrain Analysis** — High-resolution DEM processing for slope, aspect, flow direction, flow accumulation, and Topographic Wetness Index (TWI).
+## How it works
 
-**Soil Assessment** — Integration of GEUS Jordartskort geological data to map infiltration rates and mud susceptibility across festival zones.
-
-**Rain Simulation** — Multi-scenario rainfall-runoff modelling with flood depth and duration tracking across five return periods.
-
-**Risk Mapping** — Combined flood and mud risk indices weighted by zone priority.
-
-**Drainage Optimisation** — Automated identification of optimal locations for drainage ditches, interception ditches, retention basins, and drain inlets, with optional budget-constrained selection.
-
-## Project Structure
-
-```
-roskilde_climate_solution/
-├── config/
-│   ├── settings.py           # Configuration, paths, soil properties
-│   └── costs.py              # Infrastructure cost parameters
-├── src/
-│   ├── data_loader.py        # Geospatial data loading
-│   ├── terrain_analysis.py   # DEM derivatives and hydrology
-│   ├── rain_simulation.py    # Rainfall-runoff simulation
-│   ├── drainage_optimizer.py # Infrastructure optimisation
-│   ├── budget_optimizer.py   # Budget-constrained optimisation
-│   ├── budget_visualization.py
-│   └── visualization.py      # Maps and reports
-├── output/
-├── main.py
-├── budget_analysis.py
-├── requirements.txt
-└── README.md
+```mermaid
+flowchart LR
+    A["Data<br/>terrain model, GEUS soil map,<br/>festival layout"] --> B["Terrain<br/>slope, D8 flow,<br/>accumulation, TWI"]
+    B --> C["Rain<br/>5 storms × 4 h,<br/>5-min steps"]
+    C --> D["Risk<br/>flood and mud index<br/>per cell and zone"]
+    D --> E["Drainage<br/>ditches and ponds,<br/>ranked per krone"]
 ```
 
-## Installation
+Each stage writes its results to disk, so a later stage never has to guess what an earlier one did.
 
-### 1. Set Up a Virtual Environment
+| Stage | What it does |
+|---|---|
+| **Data** | Loads the national terrain model (0.4 m, resampled to a 2 m grid of about four million cells), the GEUS soil map at 1:25,000 and the festival's 2026 zone layout |
+| **Terrain** | Slope, D8 flow direction, flow accumulation and the Topographic Wetness Index. Shallow dips are filled and the 363 real depressions are kept |
+| **Rain** | Rain falls, the soil absorbs what it can at its own rate, and the rest runs downhill at a speed from Manning's equation. Depth and duration are tracked per cell |
+| **Risk** | A flood index and a mud index for every cell, averaged for each zone and weighted by the zone's priority |
+| **Drainage** | Ditches along high-flow paths, interception ditches upslope of important zones, ponds in natural depressions. Each is costed with Danish unit prices |
 
-```bash
-python -m venv venv
-source venv/bin/activate       # Linux/Mac
-venv\Scripts\activate          # Windows
+<p align="center"><img src="output/terrain_overview.png" alt="Elevation, slope and flow accumulation across the festival site, derived from the terrain model"></p>
+
+### Rain scenarios
+
+Five storms, each four hours long in five-minute steps:
+
+| Scenario | Intensity | Return period | Mean flood risk |
+|---|---|---|---|
+| Light | 2.5 mm/h | ~6 months | 0.03 |
+| Moderate | 7.5 mm/h | ~1 year | 0.04 |
+| Heavy | 15 mm/h | ~5 years | 0.08 |
+| Extreme (cloudburst) | 30 mm/h | ~10 years | 0.27 |
+| Catastrophic | 50 mm/h | ~50 years | 0.46 |
+
+### Risk
+
+```
+flood risk = 0.5 × depth / critical depth + 0.3 × duration / 2 h + 0.2 × log(flow accumulation)
+mud risk   = 0.6 × soil susceptibility + 0.4 × saturation × soil susceptibility
+TWI        = ln(a / tan β)     a: specific catchment area, β: local slope
 ```
 
-### 2. Install Dependencies
+Every GEUS soil code maps to an infiltration rate and a mud susceptibility: sand and gravel 0.7–0.9
+infiltration, mixed sediments 0.3–0.7, clay and silt 0.05–0.3.
 
-```bash
+### Drainage and budget
+
+A feature's benefit rewards upstream catchment, local risk and the priority of the zone it protects. With a
+budget, a greedy optimiser sorts every feature by benefit per krone and buys from the top until the money runs
+out, skipping anything that overlaps a feature it already chose.
+
+| Feature | Fixed cost | Variable cost |
+|---|---|---|
+| Retention pond | 50,000 DKK | 800 DKK/m² |
+| Drainage ditch | | 350 DKK/m |
+| Interception ditch | | 250 DKK/m |
+| Drain point | 15,000 DKK | |
+
+A 1.30× overhead covers mobilisation (5%), contingency (15%) and engineering (10%). All of it is editable in
+`config/costs.py`.
+
+<p align="center"><img src="output/drainage_plan.png" alt="The proposed drainage plan: ditches, interception ditches and retention ponds over the festival zones"></p>
+
+## Limits
+
+- **The after picture is an assumption, not a simulation.** The before and after comparison
+  (`output/before_after_comparison.png`) multiplies the risk map by an assumed drainage effectiveness of 35%,
+  weighted up for flooding and down for mud. It does not rerun the storm with the ditches in place, so its 47%
+  flood and 28% mud reductions are a planning scenario. Rerunning the hydraulic simulation with the features cut
+  into the terrain is the next thing to build.
+- **Unit prices are indicative** Danish construction costs, not quotes.
+- **Soil properties come from a legend mapping**, not from field measurements on the site.
+
+## Run it
+
+```sh
+python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
+
+python main.py                              # full analysis, results in output/
+python main.py --output ./results --debug
+python budget_analysis.py --budget 5000000  # best plan for 5 million DKK
+python budget_analysis.py --compare         # several budget levels side by side
+python budget_analysis.py --costs           # print the cost table
 ```
 
-### 3. Configure Data Paths
+Point `DATA_ROOT` in `config/settings.py` at your data folder first.
 
-Edit `config/settings.py` to point to your local data:
+<details>
+<summary>Input data</summary>
+
+| Dataset | Format | Notes |
+|---|---|---|
+| DTM (Danish terrain model) | GeoTIFF | 0.4 m elevation tiles, `DTM_1km_*.tif` |
+| Point cloud | LAZ | LiDAR, optional |
+| GeoDanmark | GeoPackage | infrastructure reference |
+| GEUS Jordartskort | Shapefile | soil and geology polygons, with `.shx`, `.dbf`, `.prj` |
+| Festival layout | GeoJSON | zone polygons with `name` and `zone_type`, in `RoskildeData/` |
+
+`zone_type` sets the zone's priority weight: `main_stage` 1.0, `stage` 0.95, `food_court` 0.90, `camping` and
+`tent` 0.85, `pathway` 0.80, `service` 0.75, `parking` 0.60, `storage` 0.50, anything else 0.70. Add your own in
+`ZONE_WEIGHTS.weights`.
+
+</details>
+
+<details>
+<summary>Outputs</summary>
+
+| File | Contents |
+|---|---|
+| `terrain_overview.png` | elevation, slope and flow accumulation |
+| `risk_maps_extreme.png`, `zone_risk_summary.png` | flood and mud risk, per cell and per zone |
+| `scenario_comparison.png` | risk across the five storms |
+| `drainage_plan.png`, `drainage_plan.geojson` | proposed features, as an image and as vectors |
+| `flood_risk.tif`, `mud_risk.tif` | risk rasters |
+| `climate_risk_report.html` | full report |
+| `analysis_summary.json` | machine-readable results |
+
+Everything is in EPSG:25832 (ETRS89 / UTM zone 32N), so the GeoTIFFs and GeoJSON load directly in QGIS or
+ArcGIS Pro.
+
+</details>
+
+<details>
+<summary>Use it from Python</summary>
 
 ```python
-DATA_ROOT = Path(r"C:\Users\YourUser\RoskildeData")
+from pathlib import Path
+from main import RoskildeClimateAnalysis
 
-@dataclass
-class DataPaths:
-    dtm_folder: Path = DATA_ROOT / "DTM_616_69_TIF_UTM32-ETRS89"
-    pointcloud_folder: Path = DATA_ROOT / "PUNKTSKY_616_69_TIF_UTM32-ETRS89"
-    geodanmark_gpkg: Path = DATA_ROOT / "geodanmark_263528.gpkg"
-    soil_shapefile_folder: Path = DATA_ROOT / "QGIS_Jord"
-    festival_layout: Path = DATA_ROOT / "roskilde_layout_2026.geojson"
+results = RoskildeClimateAnalysis(output_dir=Path("./output")).run_full_analysis()
+print(results["status"], results["outputs"])
 ```
-
-## Required Input Data
-
-| Dataset | Format | Description |
-|---------|--------|-------------|
-| DTM (Digital Terrain Model) | GeoTIFF (.tif) | 0.4 m resolution elevation tiles |
-| Point Cloud | LAZ (.laz) | LiDAR 3D point data (optional) |
-| GeoDanmark | GeoPackage (.gpkg) | Infrastructure reference data |
-| GEUS Jordartskort | Shapefile (.shp) | Soil and geology polygons |
-| Festival Layout | GeoJSON | Zone boundaries with attributes |
-
-### Festival Layout GeoJSON Format
-
-```json
-{
-  "type": "FeatureCollection",
-  "features": [
-    {
-      "type": "Feature",
-      "properties": {
-        "name": "Orange Stage",
-        "zone_type": "main_stage"
-      },
-      "geometry": {
-        "type": "Polygon",
-        "coordinates": [[[...], [...]]]
-      }
-    }
-  ]
-}
-```
-
-Supported `zone_type` values and their priority weighting:
-
-| Zone Type | Priority |
-|-----------|----------|
-| `main_stage` | Highest |
-| `stage` | High |
-| `food_court` | High |
-| `camping` | Medium-high |
-| `tent` | Medium-high |
-| `pathway` | Medium |
-| `service` | Medium |
-| `parking` | Lower |
-| `storage` | Lower |
-
-## Usage
-
-### Full Analysis
-
-```bash
-python main.py
-```
-
-With a custom output directory:
-
-```bash
-python main.py --output ./my_results
-```
-
-Debug mode:
-
-```bash
-python main.py --debug
-```
-
-### Budget-Constrained Optimisation
-
-The budget allocator selects infrastructure features within a defined spend limit using a greedy optimisation algorithm calibrated to Danish construction costs.
-
-```bash
-# Run with a 5 million DKK budget
-python budget_analysis.py --budget 5000000
-
-# Compare multiple budget levels
-python budget_analysis.py --compare
-
-# Show the cost structure
-python budget_analysis.py --costs
-```
-
-#### Cost Structure (configurable in `config/costs.py`)
-
-| Infrastructure Type | Fixed Cost | Variable Cost |
-|---------------------|------------|---------------|
-| Retention Basin | 50,000 DKK | 800 DKK/m² |
-| Drainage Ditch | — | 350 DKK/m |
-| Interception Ditch | — | 250 DKK/m |
-| Drain Point | 15,000 DKK | — |
-
-An overhead multiplier of 1.30× is applied, covering mobilisation (5%), contingency (15%), and engineering (10%).
-
-#### Example Budget Comparison Output
-
-```
-BUDGET COMPARISON ANALYSIS
-================================================================================
-Budget          Features   Basins   Ditches    Intercept   Flood Red.  Mud Red.
---------------------------------------------------------------------------------
-1.0M DKK        45         1        35         9           12.5%       8.2%
-3.0M DKK        125        4        95         26          28.3%       18.1%
-5.0M DKK        198        7        152        39          38.7%       24.2%
-10.0M DKK       312        10       245        57          47.0%       28.0%
-================================================================================
-```
-
-#### Programmatic Usage
 
 ```python
 from src.budget_optimizer import BudgetOptimizer
 from config.costs import InfrastructureCosts
 
-costs = InfrastructureCosts(
-    retention_basin_per_m2=900.0,
-    drainage_ditch_per_m=400.0,
-)
-
-optimizer = BudgetOptimizer(costs=costs)
-candidates = optimizer.generate_candidates(
-    elevation, slope, flow_acc, flood_risk, mud_risk,
-    transform, festival_zones
-)
-
+optimizer = BudgetOptimizer(costs=InfrastructureCosts(drainage_ditch_per_m=400.0))
+optimizer.generate_candidates(elevation, slope, flow_acc, flood_risk, mud_risk, transform, festival_zones)
 result = optimizer.optimize(budget=5_000_000)
-print(result.summary())
-
-gdf = result.to_geodataframe()
-gdf.to_file("drainage_5M.geojson", driver="GeoJSON")
+result.to_geodataframe().to_file("drainage_5M.geojson", driver="GeoJSON")
 ```
 
-### Programmatic Usage (Full Pipeline)
+Simulation settings (duration, time step, flood thresholds) live in `SimulationParams` in `config/settings.py`,
+and soil codes in `SOIL.properties`.
 
-```python
-from main import RoskildeClimateAnalysis
+</details>
 
-analysis = RoskildeClimateAnalysis(output_dir=Path("./output"))
-results = analysis.run_full_analysis()
+<details>
+<summary>Troubleshooting</summary>
 
-print(f"Status: {results['status']}")
-print(f"Outputs: {results['outputs']}")
-print(f"Statistics: {results['statistics']}")
-```
+- **"No DTM tiles found"**: check `dtm_folder` in `config/settings.py` and that the files match `DTM_1km_*.tif`.
+- **"Soil data folder not found"**: the path must reach a `.shp` file, with its `.shx`, `.dbf` and `.prj` beside
+  it.
+- **Out of memory**: raise `analysis_resolution_m` in `config/settings.py` (2 m by default) to use a coarser grid.
 
-## Rain Scenarios
+</details>
 
-Five intensity scenarios are simulated, each running for 4 hours at 5-minute time steps:
-
-| Scenario | Intensity (mm/hr) | Return Period | Description |
-|----------|-------------------|---------------|-------------|
-| Light | 2.5 | ~6 months | Typical light rain |
-| Moderate | 7.5 | ~1 year | Moderate steady rain |
-| Heavy | 15.0 | ~5 years | Heavy rainfall event |
-| Extreme | 30.0 | ~10 years | Cloudburst (skybrud) |
-| Catastrophic | 50.0 | ~50 years | Extreme event |
-
-## Output Files
-
-| File | Description |
-|------|-------------|
-| `terrain_overview.png` | Elevation, slope, and flow accumulation maps |
-| `risk_maps_extreme.png` | Flood and mud risk visualisation |
-| `drainage_plan.png` | Proposed infrastructure overlay |
-| `scenario_comparison.png` | Risk comparison across all scenarios |
-| `zone_risk_summary.png` | Per-zone risk bar chart |
-| `drainage_plan.geojson` | Exportable drainage features (vector) |
-| `flood_risk.tif` | Flood risk raster (GeoTIFF) |
-| `mud_risk.tif` | Mud risk raster (GeoTIFF) |
-| `climate_risk_report.html` | Full HTML report |
-| `analysis_summary.json` | Machine-readable results |
-
-## Sample Outputs
-
-**Terrain overview** — elevation, slope, and flow accumulation derived from the 0.4 m DEM:
-
-![Terrain Overview](output/terrain_overview.png)
-
-**Rain scenario comparison** — flood risk across the five simulated return periods:
-
-![Scenario Comparison](output/scenario_comparison.png)
-
-**Zone risk map** — per-zone flood and mud risk classification across the 40 festival zones:
-
-![Zone Risk Map](output/zone_risk_map.png)
-
-**Proposed drainage plan** — optimised placement of retention basins, drainage ditches, and interception ditches:
-
-![Drainage Plan](output/drainage_plan.png)
-
-**Before/after comparison** — projected risk reduction following infrastructure implementation:
-
-![Before After Comparison](output/before_after_comparison.png)
-
-## Key Algorithms
-
-**Flow Direction (D8)** — Each raster cell drains to its steepest downslope neighbour among the 8 surrounding cells.
-
-**Flow Accumulation** — Counts the number of upstream cells draining through each point, identifying natural drainage pathways.
-
-**Topographic Wetness Index (TWI)**
+## Layout
 
 ```
-TWI = ln(a / tan(β))
+config/settings.py      paths, simulation parameters, soil properties, zone weights
+config/costs.py         unit prices and overhead
+src/                    data loading, terrain, rain simulation, drainage and budget optimisers, plots
+main.py                 full analysis
+budget_analysis.py      budget-constrained plans
+RoskildeData/           festival layout and soil legend
+output/                 figures from the saved run
 ```
 
-Where `a` is the specific catchment area and `β` is local slope. Higher TWI values indicate wetter, more flood-prone conditions.
-
-**Soil Infiltration** — Derived from GEUS legend codes:
-
-- High infiltration (0.7–0.9): Sand, gravel
-- Medium (0.3–0.7): Mixed sediments
-- Low (0.05–0.3): Clay, silt
-
-**Risk Calculation**
-
-```
-Flood Risk = 0.5 × (depth / critical) + 0.3 × (duration / 2hr) + 0.2 × log(flow_acc)
-Mud Risk   = 0.6 × soil_susceptibility + 0.4 × saturation × soil_susceptibility
-```
-
-## GIS Integration
-
-**QGIS** — Load output GeoTIFFs directly as raster layers. Import `drainage_plan.geojson` as a vector layer. CRS: EPSG:25832 (UTM Zone 32N / ETRS89).
-
-**ArcGIS Pro** — Add rasters from the output folder. Import GeoJSON drainage features. Coordinate system: ETRS 1989 UTM Zone 32N.
-
-## Customisation
-
-### Simulation Parameters
-
-Edit `config/settings.py`:
-
-```python
-@dataclass
-class SimulationParams:
-    simulation_duration_hours: float = 4.0
-    time_step_minutes: float = 5.0
-    flood_threshold_m: float = 0.05
-    critical_flood_depth_m: float = 0.15
-```
-
-### Custom Soil Types
-
-```python
-SOIL.properties["NEW_CODE"] = {
-    "infiltration_rate": 0.65,
-    "mud_susceptibility": 0.35,
-    "name": "Custom soil type"
-}
-```
-
-### Zone Priority Weights
-
-```python
-ZONE_WEIGHTS.weights["vip_area"] = 0.98
-```
-
-## Troubleshooting
-
-**"No DTM tiles found"** — Verify the `dtm_folder` path in `settings.py` and confirm files match the pattern `DTM_1km_*.tif`.
-
-**"Soil data folder not found"** — Confirm the shapefile path resolves to a `.shp` file and that companion files (`.shx`, `.dbf`, `.prj`) are present in the same directory.
-
-**Memory issues** — Reduce `analysis_resolution_m` in `settings.py`, or constrain the analysis to a smaller geographic area using the `bounds` parameter.
-
-## License
-
-MIT License — free for educational and commercial use.
-
----
-
-*Built for Roskilde Festival Climate Challenge 2026*
+MIT licence.
